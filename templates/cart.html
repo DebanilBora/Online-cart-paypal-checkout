@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}Shopping Cart{% endblock %}
+{% block content %}
+<h1 class="text-4xl font-bold mb-8 text-center text-gray-800">Your Shopping Cart</h1>
+{% if cart_items %}
+    <div class="space-y-6">
+        {% for item_id, item in cart_items.items() %}
+        <div class="bg-white rounded-lg shadow-md p-6 flex flex-col sm:flex-row items-center sm:justify-between" data-product-id="{{ item_id }}">
+            <div class="flex items-center space-x-4 mb-4 sm:mb-0">
+                <!-- Item Image -->
+                <img src="{{ item.image_url }}" alt="{{ item.name }}" class="w-20 h-20 object-cover rounded-md">
+                <div>
+                    <!-- Item Name -->
+                    <h2 class="text-xl font-semibold text-gray-800">{{ item.name }}</h2>
+                    <!-- Quantity Controls -->
+                    <div class="flex items-center mt-2">
+                        <button class="quantity-btn decrease-btn bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-lg font-bold hover:bg-gray-300 transition duration-300">-</button>
+                        <span class="quantity mx-4 text-xl font-medium" data-quantity-target>{{ item.quantity }}</span>
+                        <button class="quantity-btn increase-btn bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-lg font-bold hover:bg-gray-300 transition duration-300">+</button>
+                    </div>
+                </div>
+            </div>
+            <div class="flex flex-col items-center sm:items-end">
+                <!-- Item Total Price -->
+                <span class="text-xl font-bold text-gray-900" data-item-total>${{ "%.2f"|format(item.price * item.quantity / 100) }}</span>
+                <!-- Remove Button -->
+                <button class="mt-2 text-red-500 hover:text-red-700 transition duration-300 font-medium" onclick="updateQuantity('{{ item_id }}', 'remove')">Remove</button>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="mt-8 text-center sm:text-right">
+        <!-- Total Price -->
+        <h2 class="text-2xl font-bold text-gray-800">Total: <span id="cart-total">${{ "%.2f"|format(total / 100) }}</span></h2>
+
+        <!-- PayPal Checkout Button (Only visible if user is logged in) -->
+        {% if current_user.is_authenticated %}
+            <div id="paypal-button-container" class="mt-4 flex justify-center sm:justify-end"></div>
+            <script>
+                // PayPal SDK Integration
+                paypal.Buttons({
+                    // Set up the order
+                    createOrder: function(data, actions) {
+                        return fetch('/create-paypal-order', {
+                            method: 'post',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            }
+                        }).then(function(response) {
+                            return response.json();
+                        }).then(function(orderData) {
+                            if (orderData.error) {
+                                // Use a simple message box instead of alert()
+                                const messageBox = document.createElement('div');
+                                messageBox.className = "fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white p-6 rounded-lg shadow-xl border-t-4 border-red-500 z-50 text-center";
+                                messageBox.innerHTML = `<p class="text-lg font-medium">${orderData.error}</p><button class="mt-4 px-4 py-2 bg-red-500 text-white rounded-md" onclick="this.parentElement.remove()">Close</button>`;
+                                document.body.appendChild(messageBox);
+                                return null;
+                            }
+                            return orderData.id;
+                        });
+                    },
+                    // Capture the funds when the transaction is approved
+                    onApprove: function(data, actions) {
+                        return fetch('/capture-paypal-order', {
+                            method: 'post',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                order_id: data.orderID
+                            })
+                        }).then(function(response) {
+                            return response.json();
+                        }).then(function(captureData) {
+                            if (captureData.error) {
+                                // Use a simple message box instead of alert()
+                                const messageBox = document.createElement('div');
+                                messageBox.className = "fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white p-6 rounded-lg shadow-xl border-t-4 border-red-500 z-50 text-center";
+                                messageBox.innerHTML = `<p class="text-lg font-medium">${captureData.error}</p><button class="mt-4 px-4 py-2 bg-red-500 text-white rounded-md" onclick="this.parentElement.remove()">Close</button>`;
+                                document.body.appendChild(messageBox);
+                                return;
+                            }
+                            // Redirect to success page
+                            window.location.href = "{{ url_for('checkout_success') }}";
+                        });
+                    }
+                }).render('#paypal-button-container');
+            </script>
+        {% else %}
+            <!-- Login prompt for unauthenticated users -->
+            <div class="mt-4 p-4 bg-yellow-100 text-yellow-800 rounded-lg">
+                <p>Please <a href="{{ url_for('login') }}" class="font-bold underline">log in</a> to proceed with your payment.</p>
+            </div>
+        {% endif %}
+    </div>
+{% else %}
+    <!-- Empty Cart Message -->
+    <p class="text-center text-gray-500 text-xl">Your cart is empty.</p>
+{% endif %}
+
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        // Event listeners for quantity buttons
+        const cartItemsContainer = document.querySelector('.space-y-6');
+        if (cartItemsContainer) {
+            cartItemsContainer.addEventListener('click', function(event) {
+                const target = event.target;
+                if (target.classList.contains('quantity-btn')) {
+                    const cartItemDiv = target.closest('[data-product-id]');
+                    const productId = cartItemDiv.dataset.productId;
+                    let action;
+                    if (target.classList.contains('increase-btn')) {
+                        action = 'increase';
+                    } else if (target.classList.contains('decrease-btn')) {
+                        action = 'decrease';
+                    }
+                    if (action) {
+                        updateQuantity(productId, action);
+                    }
+                }
+            });
+        }
+    });
+
+    async function updateQuantity(productId, action) {
+        try {
+            // Send a POST request to the API endpoint
+            const response = await fetch(`/api/update_cart_quantity/${productId}`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ action: action }),
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                console.error('Error updating quantity:', errorData.error);
+                return;
+            }
+
+            const data = await response.json();
+
+            const cartItemDiv = document.querySelector(`[data-product-id="${productId}"]`);
+
+            if (data.new_quantity > 0) {
+                // Update quantity and total for the specific item
+                cartItemDiv.querySelector('[data-quantity-target]').textContent = data.new_quantity;
+                const itemTotalSpan = cartItemDiv.querySelector('[data-item-total]');
+                itemTotalSpan.textContent = `$${(data.new_item_total / 100).toFixed(2)}`;
+            } else {
+                // Remove item from the DOM if quantity is 0
+                cartItemDiv.remove();
+            }
+
+            // Update the cart total
+            document.getElementById('cart-total').textContent = `$${(data.new_total / 100).toFixed(2)}`;
+
+            // If the cart is now empty, display the "empty cart" message
+            const cartItemsContainer = document.querySelector('.space-y-6');
+            if (!cartItemsContainer.children.length) {
+                const parentDiv = cartItemsContainer.parentElement;
+                parentDiv.innerHTML = '<p class="text-center text-gray-500 text-xl">Your cart is empty.</p>';
+            }
+
+        } catch (error) {
+            console.error('Failed to update cart:', error);
+        }
+    }
+</script>
+{% endblock %}

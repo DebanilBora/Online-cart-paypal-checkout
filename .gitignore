@@ -1,0 +1,42 @@
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+
+# SQLite database file
+site.db
+
+# Flask instance folder
+instance/
+
+# Virtual environment
+venv/
+env/
+.venv/
+.env/
+
+# IDE / Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# MacOS specific
+*.swp
+
+# Node modules (if you ever use JS for frontend)
+node_modules/
+
+# Test / temporary files
+*.tmp
