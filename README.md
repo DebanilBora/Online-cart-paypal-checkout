@@ -29,3 +29,19 @@ Deployed live on **Render**: [👉 Try it here](https://online-cart-paypal-check
    ```bash
    git clone https://github.com/DebanilBora/Online-cart-paypal-checkout.git
    cd Online-cart-paypal-checkout
+Create a virtual environment & install dependencies:
+
+2. python -m venv venv
+source venv/bin/activate   # On Windows: venv\Scripts\activate
+pip install -r requirements.txt
+
+
+3. Run the app:
+
+python app.py
+
+
+4. Open in browser:
+
+http://127.0.0.1:5000
+
