@@ -327,6 +327,11 @@ def checkout_success():
 
 if __name__ == '__main__':
     with app.app_context():
-        # Create the database tables if they don't exist
+        # ✅ This ensures tables are created without wiping existing data
         db.create_all()
     app.run(debug=True)
+else:
+    # ✅ This ensures tables are also created on Render (where __name__ != '__main__')
+    with app.app_context():
+        db.create_all()
+
