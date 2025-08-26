@@ -11,7 +11,6 @@ load_dotenv()
 
 # --- Configuration ---
 app = Flask(__name__)
-# The secret key is essential for securing sessions and should be kept confidential.
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'your-super-secret-key')
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', 'sqlite:///site.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
@@ -34,17 +33,20 @@ class User(UserMixin, db.Model):
     password_hash = db.Column(db.String(256), nullable=False)
 
     def set_password(self, password):
-        """Hashes the password and sets the password_hash."""
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
-        """Checks if the provided password matches the stored hash."""
         return check_password_hash(self.password_hash, password)
 
 
-class Product:
-    """Represents a product in the store."""
+class CartItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    product_id = db.Column(db.Integer, nullable=False)
+    quantity = db.Column(db.Integer, default=1)
 
+
+class Product:
     def __init__(self, id, name, price, description, image_url):
         self.id = id
         self.name = name
@@ -53,7 +55,7 @@ class Product:
         self.image_url = image_url
 
 
-# A dummy product catalog with real images
+# Dummy product catalog
 products_catalog = {
     1: Product(1, "The Wait But Why Book", 2500, "The book version of a popular blog post.",
                "https://placehold.co/400x400/29B6F6/FFFFFF?text=Wait+But+Why+Book"),
@@ -68,29 +70,28 @@ products_catalog = {
 
 @login_manager.user_loader
 def load_user(user_id):
-    """Loads a user from the database given their ID."""
     return User.query.get(int(user_id))
 
 
-# --- NEW: Before Request Handler ---
+# --- Before Request Handler ---
 @app.before_request
 def calculate_cart_items():
-    """Calculates the total number of items in the cart and makes it available to all templates."""
-    cart = session.get('cart', {})
-    total_items = sum(item['quantity'] for item in cart.values())
-    g.cart_item_count = total_items
+    """Show total items in navbar"""
+    if current_user.is_authenticated:
+        total_items = sum(item.quantity for item in CartItem.query.filter_by(user_id=current_user.id).all())
+        g.cart_item_count = total_items
+    else:
+        g.cart_item_count = 0
 
 
 # --- Routes ---
 @app.route('/')
 def index():
-    """Renders the main product page."""
     return render_template('index.html', products=products_catalog.values())
 
 
 @app.route('/product/<int:product_id>')
 def product_detail(product_id):
-    """Renders a single product's detail page."""
     product = products_catalog.get(product_id)
     if not product:
         flash('Product not found.', 'danger')
@@ -99,84 +100,83 @@ def product_detail(product_id):
 
 
 @app.route('/add_to_cart/<int:product_id>')
+@login_required
 def add_to_cart(product_id):
-    """Adds a product to the user's cart in the session."""
     product = products_catalog.get(product_id)
     if not product:
         flash('Product not found.', 'danger')
         return redirect(url_for('index'))
 
-    # Initialize cart in session if it doesn't exist
-    if 'cart' not in session:
-        session['cart'] = {}
-
-    # Add or update the product quantity in the cart
-    if str(product_id) in session['cart']:
-        session['cart'][str(product_id)]['quantity'] += 1
+    cart_item = CartItem.query.filter_by(user_id=current_user.id, product_id=product_id).first()
+    if cart_item:
+        cart_item.quantity += 1
     else:
-        session['cart'][str(product_id)] = {
-            'name': product.name,
-            'price': product.price,
-            'quantity': 1,
-            'image_url': product.image_url
-        }
+        cart_item = CartItem(user_id=current_user.id, product_id=product_id, quantity=1)
+        db.session.add(cart_item)
+    db.session.commit()
 
-    # Flash a message to the user
     flash(f'Added {product.name} to your cart!', 'success')
     return redirect(url_for('index'))
 
 
 @app.route('/api/update_cart_quantity/<int:product_id>', methods=['POST'])
+@login_required
 def update_cart_quantity(product_id):
-    """
-    API endpoint to update the quantity of a product in the cart.
-    This is called via AJAX from the cart page.
-    """
-    if 'cart' not in session or str(product_id) not in session['cart']:
-        return jsonify({'error': 'Item not in cart'}), 404
-
     data = request.json
     action = data.get('action')
-    cart_item = session['cart'][str(product_id)]
+
+    cart_item = CartItem.query.filter_by(user_id=current_user.id, product_id=product_id).first()
+    if not cart_item:
+        return jsonify({'error': 'Item not in cart'}), 404
 
     if action == 'increase':
-        cart_item['quantity'] += 1
+        cart_item.quantity += 1
     elif action == 'decrease':
-        cart_item['quantity'] -= 1
-        if cart_item['quantity'] <= 0:
-            del session['cart'][str(product_id)]
+        cart_item.quantity -= 1
+        if cart_item.quantity <= 0:
+            db.session.delete(cart_item)
     elif action == 'remove':
-        del session['cart'][str(product_id)]
+        db.session.delete(cart_item)
     else:
         return jsonify({'error': 'Invalid action'}), 400
 
-    # Ensure the session is updated
-    session.modified = True
+    db.session.commit()
 
-    # Recalculate the total
-    total = sum(item['price'] * item['quantity'] for item in session.get('cart', {}).values())
+    # Recalculate totals
+    items = CartItem.query.filter_by(user_id=current_user.id).all()
+    total = sum(products_catalog[i.product_id].price * i.quantity for i in items)
 
-    # Return updated info as JSON
     response_data = {
-        'new_quantity': session['cart'][str(product_id)]['quantity'] if str(product_id) in session['cart'] else 0,
-        'new_item_total': session['cart'][str(product_id)]['price'] * session['cart'][str(product_id)][
-            'quantity'] if str(product_id) in session['cart'] else 0,
+        'new_quantity': cart_item.quantity if cart_item in db.session else 0,
+        'new_item_total': products_catalog[product_id].price * cart_item.quantity if cart_item in db.session else 0,
         'new_total': total
     }
     return jsonify(response_data)
 
 
 @app.route('/cart')
+@login_required
 def cart():
-    """Renders the shopping cart page."""
-    cart_items = session.get('cart', {})
-    total = sum(item['price'] * item['quantity'] for item in cart_items.values())
+    items = CartItem.query.filter_by(user_id=current_user.id).all()
+    cart_items = {}
+    total = 0
+    for i in items:
+        product = products_catalog.get(i.product_id)
+        if product:
+            subtotal = product.price * i.quantity
+            total += subtotal
+            cart_items[i.product_id] = {
+                'name': product.name,
+                'price': product.price,
+                'quantity': i.quantity,
+                'image_url': product.image_url,
+                'subtotal': subtotal
+            }
     return render_template('cart.html', cart_items=cart_items, total=total, paypal_client_id=PAYPAL_CLIENT_ID)
 
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    """Handles user login."""
     if current_user.is_authenticated:
         return redirect(url_for('index'))
 
@@ -198,7 +198,6 @@ def login():
 
 @app.route('/register', methods=['GET', 'POST'])
 def register():
-    """Handles user registration."""
     if current_user.is_authenticated:
         return redirect(url_for('index'))
 
@@ -206,7 +205,6 @@ def register():
         username = request.form.get('username')
         password = request.form.get('password')
 
-        # Check if the username already exists
         if User.query.filter_by(username=username).first():
             flash('Username already exists. Please choose a different one.', 'danger')
             return render_template('register.html')
@@ -224,7 +222,6 @@ def register():
 @app.route('/logout')
 @login_required
 def logout():
-    """Logs out the current user."""
     logout_user()
     flash('You have been logged out.', 'info')
     return redirect(url_for('index'))
@@ -233,12 +230,10 @@ def logout():
 @app.route('/create-paypal-order', methods=['POST'])
 @login_required
 def create_paypal_order():
-    """Creates a PayPal order from the cart items."""
-    cart = session.get('cart', {})
-    if not cart:
+    items = CartItem.query.filter_by(user_id=current_user.id).all()
+    if not items:
         return jsonify({'error': 'Cart is empty.'}), 400
 
-    # Get a PayPal access token
     auth_response = requests.post(
         f"{PAYPAL_BASE_URL}/v1/oauth2/token",
         headers={'Content-Type': 'application/x-www-form-urlencoded'},
@@ -249,10 +244,7 @@ def create_paypal_order():
         return jsonify({'error': 'Failed to get PayPal access token.'}), 500
     access_token = auth_response.json()['access_token']
 
-    # Prepare order details for PayPal
-    total_amount = sum(item['price'] * item['quantity'] for item in cart.values())
-
-    # Convert total from cents to dollars for PayPal
+    total_amount = sum(products_catalog[i.product_id].price * i.quantity for i in items)
     total_in_dollars = round(total_amount / 100, 2)
 
     order_data = {
@@ -265,7 +257,6 @@ def create_paypal_order():
         }]
     }
 
-    # Create the order with PayPal
     order_response = requests.post(
         f"{PAYPAL_BASE_URL}/v2/checkout/orders",
         headers={
@@ -284,12 +275,10 @@ def create_paypal_order():
 @app.route('/capture-paypal-order', methods=['POST'])
 @login_required
 def capture_paypal_order():
-    """Captures the funds for a PayPal order."""
     order_id = request.json.get('order_id')
     if not order_id:
         return jsonify({'error': 'Order ID missing.'}), 400
 
-    # Get a PayPal access token
     auth_response = requests.post(
         f"{PAYPAL_BASE_URL}/v1/oauth2/token",
         headers={'Content-Type': 'application/x-www-form-urlencoded'},
@@ -300,7 +289,6 @@ def capture_paypal_order():
         return jsonify({'error': 'Failed to get PayPal access token.'}), 500
     access_token = auth_response.json()['access_token']
 
-    # Capture the order with PayPal
     capture_response = requests.post(
         f"{PAYPAL_BASE_URL}/v2/checkout/orders/{order_id}/capture",
         headers={
@@ -312,8 +300,9 @@ def capture_paypal_order():
     if capture_response.status_code != 201:
         return jsonify({'error': 'Failed to capture PayPal order.'}), 500
 
-    # Clear the cart after a successful transaction
-    session.pop('cart', None)
+    # Clear the cart for this user
+    CartItem.query.filter_by(user_id=current_user.id).delete()
+    db.session.commit()
 
     return jsonify({'status': 'success'})
 
@@ -321,17 +310,13 @@ def capture_paypal_order():
 @app.route('/checkout-success')
 @login_required
 def checkout_success():
-    """Renders the success page after a successful checkout."""
     return render_template('success.html')
 
 
 if __name__ == '__main__':
     with app.app_context():
-        # ✅ This ensures tables are created without wiping existing data
         db.create_all()
     app.run(debug=True)
 else:
-    # ✅ This ensures tables are also created on Render (where __name__ != '__main__')
     with app.app_context():
         db.create_all()
-
